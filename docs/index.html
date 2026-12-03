@@ -34,13 +34,30 @@ const pinGroups = [
  ['Учёба за уютным столом','учеб конспект стол рабоч уютн study desk note cozy','54f3c0f31c70133de0df35324433be05 af15ba29f914b1f71784dd59de6d94c5 6a5c8fa5d68459c1790fef89a56e4d68','учеб конспект стол study desk note'],
  ['Новогодняя ёлка','елк новогодн нов год рождеств украшен розов christmas tree ornament pink','65f416c3c460f7aec317848ab16c306a 6ab1ff926ed7f7c59d9f5f320d608eb4 c12b450ac5cd4ccaf251b934bab19cf5','елк новогодн рождеств год christmas tree']
 ];
+// Extra words describe a wish. Only a subject match makes a collection eligible.
 function findPinGroups(term) {
- const ignored = /^(?:я|мы|в|во|на|с|со|к|из|у|и|для|хочу|мечтаю|поехать|съездить|купить|получить|посетить|побывать|путешествие|поездка|эстетика|эстетичн\w*|aesthetic|travel|to|a|the|in|of)$/u;
- const words=(term.toLowerCase().replaceAll('ё','е').match(/[\p{L}\d]+/gu)||[]).filter(w=>!ignored.test(w));
- return pinGroups.filter(([,tags,,main])=>{
-   const matches=(word,keys)=>keys.split(' ').some(k=>word.startsWith(k));
-   return words.some(w=>matches(w,main))&&words.every(w=>matches(w,tags));
- });
+ const words = [...new Set(term.toLowerCase().replaceAll('ё','е').match(/[\p{L}\d]+/gu) || [])];
+ const query = words.join(' ');
+ const colors = /^(?:бел(?:ый|ые|ая|ую|ого|ых|ыми|ом|ой|ое)|черн|красн|голуб|син(?:ий|яя|ие|их|юю|его)|зелен|фиолет|серебр|желт|бордов|white$|black$|blue$|red$|green$|purple$|yellow$)/;
+ function matches(word, tags) {
+   if (tags.includes(word)) return true;
+   if (/^(?:цвета|цветом|цветной|цветная|цветные|цвету|столиц|столет|годовщин)/.test(word)) return false;
+   if (word === 'моря' || word === 'морю' || word === 'морем') return tags.includes('море');
+   return tags.some(tag => tag.length >= 3 && word.startsWith(tag));
+ }
+ const ranked = [];
+ for (const group of pinGroups) {
+   const tags = group[1].split(' '), subjects = group[3].split(' ');
+   const subjectsFound = words.filter(word => matches(word, subjects));
+   if (!subjectsFound.length) continue;
+   if (subjectsFound.every(word => /^год/.test(word)) && !/нов(?:ый|ого|ом|ому|ым) год/.test(query)) continue;
+   if (tags.includes('розов') && words.some(word => colors.test(word))) continue;
+   if (tags.includes('зим') && words.some(word => /^(?:летом|летн|осен|весн|spring$|summer$|autumn$|fall$)/.test(word))) continue;
+   const score = subjectsFound.length * 2 + words.filter(word => matches(word, tags)).length;
+   ranked.push({group, score});
+ }
+ const best = Math.max(0,...ranked.map(item => item.score));
+ return ranked.filter(item => item.score === best).map(item => item.group);
 }
 function enablePictureSearch(form) {
  const {imageQuery:query,title,chosenImage:choice,imageSource:source}=form.elements;
