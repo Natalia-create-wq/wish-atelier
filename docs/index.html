@@ -59,35 +59,70 @@ function findPinGroups(term) {
  const best = Math.max(0,...ranked.map(item => item.score));
  return ranked.filter(item => item.score === best).map(item => item.group);
 }
+const womanWord = /^(?:девуш(?:ка|ки|ке|ку|кой|кою|ек|кам|ками|ках)|женщин(?:а|ы|е|у|ой|ам|ами|ах)?|women|woman|girls?)$/iu;
+const portraitWord = /^(?:портрет[\p{L}]*|portrait|фотографи[\p{L}]*|picture)$/iu;
+const han = /\p{Script=Han}/u;
+const cyrillic = /\p{Script=Cyrillic}/u;
+const portraitPhotos = [
+ ['c/cc','Long_hair_woman_posing_(Unsplash).jpg',500,'Портрет девушки · Арал Ташер'],
+ ['0/0e','DSC_8761_a_woman_with_long_hair_smiling_at_the_camera_(54319980562).jpg',330,'Девушка с длинными волосами · фото с Wikimedia Commons'],
+ ['3/36','Outdoor_portrait_(Unsplash).jpg',330,'Портрет на улице · Энтони Гинсбрук']
+].map(([path,file,width,label]) => ({
+ image:'https://thumb.wikimedia.org/wikipedia/commons/thumb/'+path+'/'+file+'/'+width+'px-'+file,
+ source:'https://commons.wikimedia.org/wiki/File:'+file,
+ label
+}));
+
 function pictureQueries(term) {
  const full = term.match(/[\p{L}\p{N}]+/gu)?.join(' ') || '';
  const filler = /^(?:я|мы|в|во|на|с|со|из|о|и|для|хочу|мечтаю|купить|поехать|съездить|побывать|фото|красив[\p{L}]*|эстетич[\p{L}]*|aesthetic|photo|the|of|in|a|with)$/iu;
  const words = full.split(' ').filter(word => word && !filler.test(word));
+ const fullWords = full.toLowerCase().split(' ');
+ const woman = words.find(word => womanWord.test(word) &&
+   !['для','for'].includes(fullWords[fullWords.indexOf(word.toLowerCase())-1]));
+ if (woman) {
+   const details = words.filter(word => !womanWord.test(word) && !portraitWord.test(word));
+   const longHair = /^(?:длинн[\p{L}]* волос[\p{L}]*|long hair)$/iu.test(details.join(' '));
+   const queries = details.length
+     ? [full, [woman, ...details].join(' '), longHair ? 'woman with long hair portrait' : ['young woman', ...details].join(' ')]
+     : ['portrait of a young woman', 'woman portrait photography'];
+   const photos = !details.length ? portraitPhotos : longHair ? portraitPhotos.slice(0,2) : [];
+   return {queries:[...new Set(queries)], portrait:true, photos};
+ }
  const shorter = words.length > 2
    ? [words.slice(0, 2).join(' '), words.slice(-2).join(' ')]
    : [];
- return [...new Set([full, words.join(' '), ...shorter, ...words.slice(0, 2)].filter(Boolean))].slice(0, 5);
+ const queries = [...new Set([full, words.join(' '), ...shorter, ...words.slice(0, 2)].filter(Boolean))].slice(0, 5);
+ return {queries, portrait:false, photos:[]};
 }
 
-async function searchCommons(term, signal) {
- for (const phrase of pictureQueries(term)) {
+async function searchCommons(term, {queries, portrait}, signal) {
+ const russian = cyrillic.test(term);
+ for (const phrase of queries) {
    const params = new URLSearchParams({
      action: 'query', generator: 'search', gsrnamespace: '6', gsrlimit: '14',
      gsrsearch: phrase + ' filetype:bitmap', prop: 'imageinfo',
-     iiprop: 'url', iiurlwidth: '500', format: 'json', formatversion: '2', origin: '*'
+     iiprop: 'url', iiurlwidth: '500', format: 'json', formatversion: '2',
+     uselang: russian ? 'ru' : 'en', origin: '*'
    });
    const response = await fetch('https://commons.wikimedia.org/w/api.php?' + params, {signal});
    if (!response.ok) throw Error('Поиск картинок временно недоступен.');
    const result = await response.json();
    if (result.error) throw Error('Поиск картинок временно недоступен.');
    const images = (result.query?.pages || []).sort((a, b) => a.index - b.index)
-     .map(page => ({
-       image: page.imageinfo?.[0]?.thumburl,
-       source: page.imageinfo?.[0]?.descriptionurl,
-       label: page.title.replace(/^File:/i, '').replace(/\.[^.]+$/, '')
-     }))
-     .filter(({image, source}) => image?.startsWith('https://upload.wikimedia.org/') &&
-       source?.startsWith('https://commons.wikimedia.org/'));
+     .flatMap(page => {
+       const title = page.title.replace(/^(?:File|Файл):/iu, '');
+       const words = title.match(/\p{L}+/gu) || [];
+       if (!han.test(term) && han.test(title)) return [];
+       if (portrait && (!/\.jpe?g$/i.test(title) || !words.some(word => womanWord.test(word)))) return [];
+       const {thumburl:image, descriptionurl:source} = page.imageinfo?.[0] || {};
+       if (!/^https:\/\/(?:upload|thumb)\.wikimedia\.org\//.test(image) ||
+           !source?.startsWith('https://commons.wikimedia.org/')) return [];
+       const label = russian && (portrait || !cyrillic.test(title))
+         ? 'Фото по запросу «'+term+'»'
+         : title.replace(/\.[^.]+$/, '');
+       return [{image, source, label}];
+     });
    if (images.length) return images.slice(0, 9);
  }
  return [];
@@ -121,6 +156,7 @@ function enablePictureSearch(form) {
    button.type = 'button';
    button.title = label;
    button.dataset.src = image;
+   button.dataset.source = source;
    button.setAttribute('aria-pressed', String(image === choice.value));
    const img = new Image();
    img.alt = label;
@@ -145,23 +181,26 @@ function enablePictureSearch(form) {
      return;
    }
    link.href = 'https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(q);
-   const groups = findPinGroups(q);
+   const plan = pictureQueries(q);
+   const groups = plan.portrait ? [] : findPinGroups(q);
    for (const [label,,ids] of groups) for (const hash of ids.split(' ')) {
      const image = 'https://i.pinimg.com/474x/' + [hash.slice(0,2),hash.slice(2,4),hash.slice(4,6),hash+'.jpg'].join('/');
      addPicture({image, source:image, label});
    }
-   status.textContent = groups.length ? 'Можно выбрать фото. Ищем ещё…' : 'Ищем картинки…';
+   plan.photos.forEach(addPicture);
+   status.textContent = results.children.length ? 'Можно выбрать фото. Ищем ещё…' : 'Ищем картинки…';
    const controller = new AbortController();
    pending = controller;
    timer = setTimeout(async () => {
      try {
-       const images = await searchCommons(q, controller.signal);
+       const images = await searchCommons(q, plan, controller.signal);
        if (controller.signal.aborted || !results.isConnected) return;
-       images.forEach(addPicture);
+       const existing = new Set([...results.children].map(button => button.dataset.source));
+       images.filter(({source}) => !existing.has(source)).forEach(addPicture);
        status.textContent = results.children.length ? 'Выбери картинку.' : 'Картинки не нашлись. Попробуй изменить запрос или открыть Pinterest.';
      } catch {
        if (controller.signal.aborted || !results.isConnected) return;
-       status.textContent = groups.length ? 'Выбери картинку.' : 'Поиск временно недоступен. Можно открыть Pinterest.';
+       status.textContent = results.children.length ? 'Выбери картинку.' : 'Поиск временно недоступен. Можно открыть Pinterest.';
      }
    }, 350);
  }
